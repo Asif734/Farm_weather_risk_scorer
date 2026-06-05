@@ -1,244 +1,182 @@
-# 🌦️ Farm Weather Risk Scorer
+# Farm Weather Risk Scorer
 
-### Geo-Intelligence Weather Risk Modeling using WeatherAI APIs
-
----
+Geo-intelligence weather risk modeling using the WeatherAI API.
 
 ## Overview
 
-The **Farm Weather Risk Scorer** is a geo-intelligence and weather analytics system built on top of the **WeatherAI Developer Platform**. The project demonstrates how weather forecasts can be transformed into actionable agricultural intelligence through data engineering, risk modeling, feature engineering, and predictive analysis.
+Farm Weather Risk Scorer is a Flask application that converts WeatherAI forecast data into a 7-day agricultural weather risk assessment. Instead of only showing raw weather values, the app normalizes forecast data, applies crop-aware thresholds, scores weather hazards, and returns practical farm recommendations.
 
-Rather than simply displaying weather forecasts, the system converts raw weather observations into **decision-support insights** that help estimate environmental risks affecting agricultural operations.
+The project supports both a browser interface and a JSON API endpoint.
 
-The project leverages WeatherAI's forecast data and builds an additional intelligence layer capable of:
+Core capabilities:
 
-* Weather risk assessment
-* Crop-specific environmental analysis
-* Climate vulnerability scoring
-* Forecast-driven recommendations
-* Geo-spatial comparison across multiple locations
-* Weather pattern clustering
+- Fetch 7-day forecast data from WeatherAI.
+- Normalize daily and hourly forecast structures into a consistent daily dataset.
+- Score heat, cold, rainfall, wind, and humidity disease pressure.
+- Adjust risk thresholds by crop type.
+- Produce an overall risk score, risk level, highest-risk day, and daily recommendations.
+- Expose results through a Flask web page and `/api/risk` endpoint.
 
----
+## Project Structure
 
-# Project Motivation
+```text
+weather_risk/
+|-- app.py                         # Flask app, WeatherAI client, normalization, risk model, routes
+|-- Farm_weather_risk_scorer.ipynb  # Notebook for exploratory analysis and model demonstration
+|-- requirements.txt               # Python dependencies
+|-- README.md                      # Project documentation
+|-- .env                           # Local environment variables, not committed
+|-- .gitignore                     # Ignored local and generated files
+```
 
-Weather data alone does not directly help farmers, planners, insurers, or analysts make decisions.
+## Methodology
 
-Questions such as:
+### 1. User Input
 
-* Will rainfall affect field operations?
-* Is heat stress likely to impact crops?
-* Which region is most vulnerable this week?
-* When should irrigation be scheduled?
-* Which location presents the highest environmental risk?
+The application starts with a location and crop profile:
 
-require additional interpretation.
+- Location name
+- Latitude
+- Longitude
+- Crop type
+- Land area in acres
 
-This project demonstrates how WeatherAI forecast data can be transformed into actionable intelligence using a custom analytical layer.
+The current crop options are:
 
----
+- `rice`
+- `maize`
+- `mango`
+- `tea`
+- `shrimp_aquaculture`
+- `generic`
 
-# WeatherAI API Integration
+Latitude, longitude, and crop type drive the forecast request and crop-aware risk thresholds.
 
-The project uses WeatherAI Free Plan endpoints.
+### 2. Weather Data Collection
 
-### Primary Endpoint
+Weather data is requested from WeatherAI's free-plan compatible endpoint:
 
 ```http
 GET /v1/weather
 ```
 
-Data retrieved:
+The request is made with:
 
-* Current weather
-* Daily forecasts
-* Hourly forecasts
-* Temperature
-* Wind speed
-* Humidity
-* Precipitation probability
-* Weather condition codes
+- `lat`
+- `lon`
+- `days`, capped at 7
+- `units=metric`
+- `ai=false`
+- Bearer authentication using `WEATHERAI_API_KEY`
 
-The notebook automatically aggregates hourly weather observations into daily analytical features whenever daily metrics are unavailable.
+The API response may contain daily forecast values, hourly forecast values, or both. The app is designed to handle incomplete or differently named fields.
 
-This improves robustness and demonstrates real-world handling of incomplete forecast datasets.
+### 3. Forecast Normalization
 
----
+WeatherAI responses can vary by structure and field naming. The normalization layer standardizes those responses before scoring.
 
-# System Architecture
+The app uses `safe_get()` to read the first available non-null value from several possible field names. For example, temperature may appear as `temperature`, `temp`, `temp_avg`, or another related key.
+
+Daily data is normalized into these core fields:
+
+- `date`
+- `temp_avg_c`
+- `temp_min_c`
+- `temp_max_c`
+- `rain_mm`
+- `rain_probability`
+- `wind_kph`
+- `humidity_pct`
+- `condition`
+
+If daily values are missing, the app aggregates hourly values into daily features:
+
+- Average, minimum, and maximum temperature
+- Maximum rain probability
+- Total rainfall
+- Average and maximum wind speed
+- Average and maximum humidity
+- Most common condition
+
+This fallback keeps the model usable even when the daily forecast section is incomplete.
+
+### 4. Crop-Aware Threshold Selection
+
+The model begins with generic agricultural thresholds and then applies crop-specific overrides.
+
+Generic thresholds:
+
+| Threshold | Default Value |
+| --- | ---: |
+| Heat stress | 32 C |
+| Cold stress | 10 C |
+| Heavy rain probability | 60% |
+| Very heavy rain probability | 90% |
+| Wind risk | 35 kph |
+| Humidity disease pressure | 85% |
+
+Crop overrides:
+
+| Crop | Heat Stress | Cold Stress | Humidity Disease |
+| --- | ---: | ---: | ---: |
+| Rice | 35 C | 12 C | 85% |
+| Maize | 33 C | 10 C | 80% |
+| Mango | 34 C | 12 C | 75% |
+| Tea | 30 C | 7 C | 88% |
+| Shrimp aquaculture | 33 C | 15 C | 85% |
+
+These thresholds are model assumptions used for decision-support scoring, not agronomic guarantees.
+
+### 5. Component Risk Scoring
+
+Each environmental hazard is converted into a `0-100` score using `clipped_score()`.
+
+The helper maps a raw value between a low and high boundary:
 
 ```text
-WeatherAI API
-      │
-      ▼
-Raw Forecast Data
-      │
-      ▼
-Data Cleaning
-      │
-      ▼
-Hourly → Daily Aggregation
-      │
-      ▼
-Feature Engineering
-      │
-      ▼
-Risk Modeling
-      │
-      ▼
-Weather Regime Clustering
-      │
-      ▼
-Visualization & Reporting
+score = 100 * (value - low) / (high - low)
 ```
 
----
+The result is clipped to stay between `0` and `100`.
 
-# Locations Analyzed
+Component logic:
 
-The notebook evaluates multiple geographic regions within Bangladesh:
+| Component | Logic |
+| --- | --- |
+| Heat risk | Scores maximum temperature above the crop heat threshold. |
+| Cold risk | Scores how far minimum temperature falls below the crop cold threshold. |
+| Rain risk | Uses rainfall amount when available; otherwise uses precipitation probability. |
+| Wind risk | Scores wind speed above the wind risk threshold. |
+| Humidity disease risk | Scores humidity above the crop disease-pressure threshold. |
 
-### Dhaka
+Current formulas:
 
-* Urban climate profile
-* High humidity exposure
-* Dense population center
+```text
+heat_score = clipped_score(temp_max_c, heat_stress_c, heat_stress_c + 8)
 
-### Rajshahi
+cold_score = clipped_score(cold_stress_c - temp_min_c, 0, 8)
 
-* Heat-prone agricultural zone
-* Drought-sensitive region
-* Fruit cultivation area
+if rain_mm > 0:
+    rain_score = clipped_score(rain_mm, 15, 50)
+else:
+    rain_score = clipped_score(
+        rain_probability,
+        heavy_rain_probability,
+        very_heavy_rain_probability
+    )
 
-### Khulna
+wind_score = clipped_score(wind_kph, wind_risk_kph, wind_risk_kph + 35)
 
-* Coastal climate exposure
-* High humidity environment
-* Flood and cyclone vulnerability
+humidity_disease_score = clipped_score(
+    humidity_pct,
+    humidity_disease_pct,
+    100
+)
+```
 
-Using multiple locations demonstrates how WeatherAI data can support comparative geo-intelligence analysis.
+### 6. Composite Risk Model
 
----
-
-# Data Processing Pipeline
-
-## 1. Forecast Collection
-
-Weather forecasts are collected directly from WeatherAI APIs.
-
-Each forecast contains:
-
-* Temperature
-* Humidity
-* Wind speed
-* Precipitation probability
-* Weather condition information
-
----
-
-## 2. Hourly-to-Daily Aggregation
-
-Many operational decisions are daily rather than hourly.
-
-The notebook aggregates hourly observations into:
-
-### Temperature Metrics
-
-* Average daily temperature
-* Minimum temperature
-* Maximum temperature
-
-### Wind Metrics
-
-* Average wind speed
-* Maximum wind speed
-
-### Humidity Metrics
-
-* Average humidity
-* Maximum humidity
-
-### Rainfall Metrics
-
-* Rain probability
-* Rainfall estimates (when available)
-
-This ensures analytical consistency even when daily forecast fields are incomplete.
-
----
-
-# Feature Engineering
-
-Raw weather data is transformed into higher-level indicators.
-
-## Heat Stress Indicator
-
-Measures the likelihood of crop stress caused by excessive temperatures.
-
-Factors:
-
-* Maximum temperature
-* Crop-specific thresholds
-
----
-
-## Cold Stress Indicator
-
-Measures the probability of crop damage due to unusually low temperatures.
-
-Factors:
-
-* Minimum temperature
-* Crop tolerance levels
-
----
-
-## Rainfall Risk Indicator
-
-Measures disruption caused by:
-
-* Heavy rainfall
-* High precipitation probability
-
-Potential impacts:
-
-* Delayed field operations
-* Waterlogging
-* Soil erosion
-
----
-
-## Wind Risk Indicator
-
-Measures environmental risk associated with:
-
-* High wind speeds
-* Strong gust conditions
-
-Potential impacts:
-
-* Crop lodging
-* Spray inefficiency
-* Structural damage
-
----
-
-## Disease Pressure Indicator
-
-Calculated using humidity conditions.
-
-High humidity increases the likelihood of:
-
-* Fungal outbreaks
-* Plant disease development
-* Crop quality deterioration
-
----
-
-# Composite Risk Scoring Model
-
-The notebook combines all environmental factors into a single score.
+The final daily risk score is a weighted combination of the component scores:
 
 ```text
 Composite Risk Score =
@@ -249,180 +187,219 @@ Composite Risk Score =
 15% Humidity Disease Risk
 ```
 
-Score Range:
+Risk level classification:
 
-| Score | Risk Level |
-| ----- | ---------- |
-| 0-29  | Low        |
-| 30-54 | Medium     |
-| 55-74 | High       |
-| 75+   | Extreme    |
+| Score Range | Risk Level |
+| ---: | --- |
+| 0-29 | Low |
+| 30-54 | Medium |
+| 55-74 | High |
+| 75-100 | Extreme |
 
-This provides a simplified but interpretable measure of agricultural weather risk.
+The overall location risk is calculated as the average of the daily risk scores across the forecast window.
 
----
+### 7. Recommendation Generation
 
-# Intelligent Recommendation Engine
-
-The system generates automated recommendations based on detected weather conditions.
+Recommendations are generated from the component scores, not just the final composite score. This makes the guidance more explainable.
 
 Examples:
 
-### High Rainfall
+- High rain risk: avoid fertilizer or pesticide application before rain and check drainage.
+- Moderate rain risk: schedule field work during drier windows.
+- Heat stress risk: irrigate early morning or late evening when possible.
+- Cold stress risk: protect seedlings and sensitive crops.
+- Strong wind risk: avoid spraying and secure light structures.
+- High humidity disease pressure: scout for fungal symptoms.
+- Low weather risk: continue normal farm operations.
 
-* Delay fertilizer application
-* Improve drainage
-* Postpone pesticide spraying
+The app uses component thresholds of `30` for moderate concern and `55` for high concern.
 
-### Heat Stress
+## Logic Structure
 
-* Schedule irrigation
-* Avoid transplanting during peak heat
-
-### High Humidity
-
-* Monitor fungal disease development
-* Increase field ventilation
-
-### Strong Winds
-
-* Delay spraying operations
-* Secure agricultural structures
-
-These recommendations convert weather forecasts into actionable guidance.
-
----
-
-# Unsupervised Weather Pattern Discovery
-
-The notebook includes a machine learning component.
-
-### K-Means Clustering
-
-Weather forecasts are clustered into distinct weather regimes using:
-
-* Temperature
-* Humidity
-* Wind
-* Rainfall
-* Composite risk score
-
-This enables discovery of hidden environmental patterns without labeled data.
-
-Potential applications:
-
-* Climate segmentation
-* Regional vulnerability analysis
-* Forecast pattern identification
-
----
-
-# Visual Analytics
-
-The notebook generates multiple visualizations.
-
-### Risk Trend Analysis
-
-Shows how risk evolves over the 7-day forecast horizon.
-
----
-
-### Risk Component Breakdown
-
-Displays contribution of:
-
-* Heat
-* Rainfall
-* Wind
-* Humidity
-* Cold stress
-
-to the overall risk score.
-
----
-
-### Rainfall vs Risk Analysis
-
-Explores relationships between:
-
-* Precipitation
-* Wind
-* Composite risk
-
-across geographic regions.
-
----
-
-### Weather Regime Clustering
-
-Visualizes discovered weather clusters and environmental similarities between locations.
-
----
-
-# Outputs
-
-The notebook exports:
-
-### Daily Risk Dataset
+The main application logic lives in `app.py`.
 
 ```text
-weatherai_daily_risk_analysis.csv
+Configuration
+|-- Load .env
+|-- Read WEATHERAI_API_KEY
+|-- Configure WeatherAI base URL
+
+Utility Layer
+|-- safe_get()
+|   |-- Reads multiple possible response keys safely
+|
+|-- clipped_score()
+|   |-- Converts raw values into bounded 0-100 scores
+|
+|-- risk_level()
+|   |-- Converts numeric scores into Low, Medium, High, or Extreme
+|
+|-- crop_thresholds()
+    |-- Returns generic thresholds plus crop-specific overrides
+
+WeatherAI Layer
+|-- fetch_weather()
+    |-- Sends authenticated forecast request
+    |-- Limits forecast horizon to 7 days
+    |-- Raises readable errors for failed API calls
+
+Data Processing Layer
+|-- hourly_to_daily()
+|   |-- Converts hourly observations into daily analytical features
+|
+|-- normalize_weather()
+    |-- Reads daily, forecast, or days arrays
+    |-- Uses hourly fallback where daily values are missing
+    |-- Converts numeric fields safely
+    |-- Returns a 7-day normalized DataFrame
+
+Risk Modeling Layer
+|-- calculate_risk()
+|   |-- Computes component scores for every forecast day
+|   |-- Computes weighted composite risk score
+|   |-- Assigns risk level
+|   |-- Finds highest-risk day
+|
+|-- generate_recommendations()
+    |-- Produces action guidance from component risks
+
+Interface Layer
+|-- GET /
+|   |-- Renders the input form with default Dhaka values
+|
+|-- POST /
+|   |-- Reads submitted form values
+|   |-- Fetches forecast data
+|   |-- Normalizes weather data
+|   |-- Calculates risk
+|   |-- Renders summary, worst day, and 7-day table
+|
+|-- GET /api/risk
+|   |-- Returns the same risk model output as JSON
+|
+|-- GET /health
+    |-- Returns application health status
 ```
 
-Contains:
-
-* Daily weather metrics
-* Risk indicators
-* Recommendations
-
----
-
-### Location Summary Dataset
+## End-to-End Data Flow
 
 ```text
-weatherai_location_summary.csv
+User enters location and crop
+        |
+        v
+Flask route receives request
+        |
+        v
+WeatherAI forecast is fetched
+        |
+        v
+Daily and hourly data are normalized
+        |
+        v
+Crop thresholds are selected
+        |
+        v
+Heat, cold, rain, wind, and humidity risks are scored
+        |
+        v
+Weighted composite risk score is calculated
+        |
+        v
+Risk level and recommendations are generated
+        |
+        v
+Results are shown in the web UI or returned as JSON
 ```
 
-Contains:
+## API Response Logic
 
-* Average risk score
-* Maximum risk score
-* Total rainfall
-* Environmental statistics
+The `/api/risk` route accepts:
 
----
+```text
+/api/risk?lat=23.8103&lon=90.4125&crop_type=rice
+```
 
-# Key Innovation
+It returns:
 
-The primary innovation is the transformation of WeatherAI forecast data into an interpretable decision-support framework.
+- `crop_type`
+- `lat`
+- `lon`
+- `overall_score`
+- `overall_level`
+- `worst_day`
+- `daily`
 
-Instead of presenting weather information directly, the project:
+The `daily` list contains normalized weather metrics, component risk scores, final risk score, risk level, and recommendations for each forecast day.
 
-* Aggregates weather observations
-* Engineers predictive features
-* Quantifies environmental risk
-* Discovers weather regimes
-* Generates automated recommendations
+## Setup
 
-This demonstrates how WeatherAI's data layer can be extended into a geo-intelligence system capable of supporting agricultural planning and climate-aware decision making.
+Install dependencies:
 
----
+```bash
+pip install -r requirements.txt
+```
 
-# Future Improvements
+Create a `.env` file:
+
+```env
+WEATHERAI_API_KEY=your_weatherai_api_key_here
+```
+
+Run the app:
+
+```bash
+python app.py
+```
+
+Open the browser at:
+
+```text
+http://localhost:5000
+```
+
+Check health:
+
+```text
+http://localhost:5000/health
+```
+
+Example JSON request:
+
+```text
+http://localhost:5000/api/risk?lat=23.8103&lon=90.4125&crop_type=rice
+```
+
+## Dependencies
+
+```text
+Flask
+gunicorn
+requests
+pandas
+python-dotenv
+```
+
+## Model Assumptions and Limitations
+
+- The model is designed for decision support, not as a substitute for expert agronomic advice.
+- Risk thresholds are simplified assumptions and may need calibration for specific crop varieties, soil types, seasons, and local management practices.
+- Forecast quality depends on the WeatherAI API response.
+- Rainfall scoring prefers measured or forecast rainfall amount when available, then falls back to precipitation probability.
+- The app currently scores a maximum 7-day forecast horizon.
+
+## Future Improvements
 
 Potential extensions include:
 
-* Historical weather analysis
-* Crop yield prediction
-* Flood forecasting
-* Drought monitoring
-* Satellite imagery integration
-* Tree health analysis using WeatherAI Tree APIs
-* Real-time alert systems
-* Deep learning forecasting models
+- Historical weather validation.
+- Crop-stage-specific thresholds.
+- Soil moisture and irrigation scheduling.
+- Flood and drought indicators.
+- Location comparison dashboards.
+- CSV export from the Flask interface.
+- Alerting for high and extreme risk days.
+- Calibration with observed crop loss or yield data.
 
----
+## Conclusion
 
-# Conclusion
-
-The Farm Weather Risk Scorer demonstrates how WeatherAI forecast APIs can be transformed into a practical geo-intelligence application. Through feature engineering, environmental risk modeling, machine learning, and decision-support recommendations, the project showcases a scalable framework for turning weather data into actionable insights for agricultural and climate-related use cases.
+Farm Weather Risk Scorer demonstrates how forecast data can be transformed into a practical agricultural risk intelligence layer. The core method is intentionally transparent: normalize the forecast, score each weather hazard, combine the scores with readable weights, and generate recommendations tied to the specific risk drivers.
